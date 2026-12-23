@@ -1,0 +1,15 @@
+const fs=require("fs"),assert=require("assert"),http=require("http");let src=fs.readFileSync(process.argv[2],"utf8").replace("const PUERTO = 47801;","const PUERTO = 48960;");src=src.slice(0,src.indexOf("const [orden, ...datos]"));
+const m=new Function("require","__dirname","process",src+";return {escuchar,rutaModulo,encendido,interrumpir}")(require,__dirname,process);
+const pc={nombre:"PC",movil:"p",yo:"d",clave:"k1",tipo:"desktop",urls:["http://127.0.0.1:48961"]},mv={nombre:"MOVIL",movil:"m",yo:"d",clave:"k2",tipo:"phone",urls:["x"]};
+(async()=>{m.escuchar([pc,mv]);await new Promise(r=>setTimeout(r,200));const B="http://127.0.0.1:48960",P=B+m.rutaModulo(pc);
+const man=await(await fetch(P+"/manifest.json")).json();assert.deepEqual([man.id,man.resources,man.settings.map(s=>[s.key,s.type,s.default])],["dj-claude",["lyrics"],[["dj","toggle","true"],["voz","toggle","true"],["corte","toggle","true"]]]);
+let r=await fetch(P+"/lyrics?title=X&artist=Y&dj=true&voz=false&corte=true");assert.deepEqual([r.status,await r.text()],[200,"{}"]);
+assert.ok(!m.encendido(pc,"voz")&&m.encendido(mv,"voz"),"separados");
+assert.equal((await fetch(B+"/modulo/"+"0".repeat(32)+"/lyrics?dj=false")).status,404);assert.equal((await fetch(B+"/modulo/x")).status,404);assert.ok(m.encendido(pc,"dj"));
+assert.ok(JSON.parse(fs.readFileSync(__dirname+"/enlace.json")).find(e=>e.nombre==="PC").ajustes.voz===false,"guardado");
+await fetch(P+"/lyrics?voz=true");
+// Mochy pide "letras" al empezar la voz, con el interruptor ya apagado por el usuario durante la canción
+const V={id:"LOCAL_djvoz-0123456789abcdef"};let c=[{id:"A"},{id:"B"}],i=0,pos=60000,t=Date.now(),dicho=0;
+http.createServer((q,z)=>{let b="";q.on("data",d=>b+=d).on("end",()=>{const n=Date.now();pos+=n-t;if(c[i].id===V.id)dicho+=n-t;t=n;const j=b?JSON.parse(b):{};if(q.url==="/now")return z.end(JSON.stringify({song:c[i],playing:true,position:pos,index:i,upNext:c.slice(i+1).map((s,k)=>({index:i+1+k,song:s}))}));if(q.url==="/next")c.splice(i+1,0,...j.songs);if(q.url==="/jump"){i=j.index;pos=0;if(c[i].id===V.id)fetch(P+"/lyrics?title=DJ&dj=true&voz=false&corte=true")}if(q.url==="/remove")c.splice(j.index,1);if(j.action==="seek")pos=j.position;z.end("{}")})}).listen(48961);
+await m.interrumpir(pc,{...V,title:"v",artists:[]},8000);
+console.log("habló",(dicho/1000).toFixed(1),"s de 8 | suena",c[i].id,(pos/1000).toFixed(1),"s | cola",c.map(x=>x.id).join());assert.ok(dicho<1000&&c[i].id==="A"&&pos>=60000&&c.length===2);console.log("MÓDULO BIEN");process.exit()})().catch(e=>{console.log("FALLA",e.stack);process.exit(1)});

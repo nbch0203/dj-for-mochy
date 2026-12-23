@@ -1,0 +1,4 @@
+.env
+enlace*.json*
+voz/
+__pycache__/
