@@ -448,6 +448,11 @@ function cambio(previo, estado) {
   return { cancion: previo.sonando, dj: previo.sonandoDj, saltada };
 }
 
+// las que ya sonaron o no están en la cola dejan de ser suyas: si luego las pones tú, son tuyas
+function olvidar(puestas, estado, terminada) {
+  for (const id of puestas) if (id === terminada || (id !== estado.id && !estado.enCola.includes(id))) puestas.delete(id);
+}
+
 // guarda las 10 últimas
 function recordar(lista, cancion) {
   lista.push(cancion);
@@ -853,6 +858,10 @@ async function atender(enlaces, enlace) {
       } else if (c) {
         recordar(historia.escuchadas, c.cancion);
       }
+      if (estado) {
+        olvidar(puestas, estado, c && previo.id);
+        enlace.puestas = [...puestas];
+      }
       if (estado && !esVoz(estado.id)) previo = estado;
       if (!ocupados.has(enlace.movil) && decidir(estado, ultimo, Date.now(), enlace.pedidoNuevo)) {
         ocupados.add(enlace.movil);
@@ -863,7 +872,7 @@ async function atender(enlaces, enlace) {
         ocupados.delete(enlace.movil);
         if (bien && enlace.pedido === pedido) enlace.pedidoNuevo = false; // si pidió otra cosa mientras tanto, va otra tanda
         if (bien) enlace.animo = historia.animo;
-        enlace.puestas = [...puestas].slice(-50);
+        enlace.puestas = [...puestas];
         guardarEnlaces(enlaces);
         ultimo.cuando = Date.now();
         ultimo.fallos = bien ? 0 : ultimo.fallos + 1;
@@ -902,6 +911,11 @@ function probar() {
   assert.deepEqual(cambio(e, { id: "2" }), { cancion: "T1 - A, B", dj: true, saltada: true }, "cambió pronto: salto");
   assert.equal(cambio({ ...e, posicionMs: 190_000 }, { id: "2" }).saltada, false, "casi entera: escuchada");
   assert.equal(cambio(e, e), null, "misma canción");
+  const suyas = new Set(["1", "2", "3", "vieja"]);
+  olvidar(suyas, e, null);
+  assert.deepEqual([...suyas], ["1", "2", "3"], "olvida las que ya no están");
+  olvidar(suyas, e, "2");
+  assert.deepEqual([...suyas], ["1", "3"], "y la que acaba de sonar, aunque tú la tengas otra vez en la cola");
   assert.equal(cambio(e, null), null, "sin estado");
 
   const r = leerRespuesta("Ánimo: fiesta latina\n**Frase:** ¡Sube el volumen!\nCanción: Get Lucky - Daft Punk\n- Canción: Anti-Hero - Taylor Swift\nCancion: Uno - Dos - Tres\n");
