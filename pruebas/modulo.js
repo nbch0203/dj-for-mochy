@@ -1,12 +1,13 @@
 const fs=require("fs"),assert=require("assert"),http=require("http");let src=fs.readFileSync(process.argv[2],"utf8").replace("const PUERTO = 47801;","const PUERTO = 48960;");src=src.slice(0,src.indexOf("const [orden, ...datos]"));
-const m=new Function("require","__dirname","process",src+";return {escuchar,rutaModulo,encendido,interrumpir}")(require,__dirname,process);
+const D=fs.mkdtempSync(require("os").tmpdir()+"/dj-");
+const m=new Function("require","__dirname","process",src+";return {escuchar,rutaModulo,encendido,interrumpir}")(require,D,process);
 const pc={nombre:"PC",movil:"p",yo:"d",clave:"k1",tipo:"desktop",urls:["http://127.0.0.1:48961"]},mv={nombre:"MOVIL",movil:"m",yo:"d",clave:"k2",tipo:"phone",urls:["x"]};
 (async()=>{m.escuchar([pc,mv]);await new Promise(r=>setTimeout(r,200));const B="http://127.0.0.1:48960",P=B+m.rutaModulo(pc);
-const man=await(await fetch(P+"/manifest.json")).json();assert.deepEqual([man.id,man.resources,man.settings.map(s=>[s.key,s.type,s.default])],["dj-claude",["lyrics"],[["dj","toggle","true"],["voz","toggle","true"],["corte","toggle","true"]]]);
+const man=await(await fetch(P+"/manifest.json")).json();assert.deepEqual([man.id,man.resources,man.settings.map(s=>[s.key,s.type,s.default])],["dj-claude",["lyrics"],[["pedido","text",""],["dj","toggle","true"],["voz","toggle","true"],["corte","toggle","true"]]]);
 let r=await fetch(P+"/lyrics?title=X&artist=Y&dj=true&voz=false&corte=true");assert.deepEqual([r.status,await r.text()],[200,"{}"]);
 assert.ok(!m.encendido(pc,"voz")&&m.encendido(mv,"voz"),"separados");
 assert.equal((await fetch(B+"/modulo/"+"0".repeat(32)+"/lyrics?dj=false")).status,404);assert.equal((await fetch(B+"/modulo/x")).status,404);assert.ok(m.encendido(pc,"dj"));
-assert.ok(JSON.parse(fs.readFileSync(__dirname+"/enlace.json")).find(e=>e.nombre==="PC").ajustes.voz===false,"guardado");
+assert.ok(JSON.parse(fs.readFileSync(D+"/enlace.json")).find(e=>e.nombre==="PC").ajustes.voz===false,"guardado");
 await fetch(P+"/lyrics?voz=true");
 // Mochy pide "letras" al empezar la voz, con el interruptor ya apagado por el usuario durante la canción
 const V={id:"LOCAL_djvoz-0123456789abcdef"};let c=[{id:"A"},{id:"B"}],i=0,pos=60000,t=Date.now(),dicho=0;

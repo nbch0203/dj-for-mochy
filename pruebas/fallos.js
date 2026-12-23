@@ -1,5 +1,5 @@
 const fs=require("fs"),http=require("http"),path=require("path");const [,,fich,modo]=process.argv;const n=modo==="nuevo"?0:10;
-const D=path.join(__dirname,modo);fs.mkdirSync(D,{recursive:true});const E=D+"/enlace.json",P=48990+n,A=48991+n,B=48992+n;
+const D=fs.mkdtempSync(require("os").tmpdir()+"/dj-");const E=D+"/enlace.json",P=48990+n,A=48991+n,B=48992+n;
 let src=fs.readFileSync(fich,"utf8").replace("const PUERTO = 47801;",`const PUERTO = ${P};`).replace("const CADA_MS = 5_000;","const CADA_MS = 100;");src=src.slice(0,src.indexOf("const [orden, ...datos]"));
 fs.writeFileSync(E,JSON.stringify([{nombre:"MALO",tipo:"phone",yo:"d",movil:"a",clave:"ka",urls:["http://127.0.0.1:"+A]},{nombre:"SANO",tipo:"desktop",yo:"d",movil:"b",clave:"kb",urls:["http://127.0.0.1:"+B]}]));
 let lleno=false;const falso={...fs,writeFileSync:(f,...x)=>{if(lleno&&String(f).includes("enlace.json")){fs.writeFileSync(f,"");throw new Error("ENOSPC: no space left on device")}return fs.writeFileSync(f,...x)}};

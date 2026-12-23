@@ -52,11 +52,16 @@ function cabecera(enlace, metodo, ruta, cuerpo) {
   return `v2 ${enlace.yo} ${hora} ${nonce} ${firmar(enlace.clave, metodo, solo, Object.fromEntries(new URLSearchParams(consulta)), hora, nonce, cuerpo)}`;
 }
 
-// ¿este saludo lo firma el aparato emparejado?
+// ¿este saludo lo firma el aparato emparejado? Cada uno vale una vez: repetirlo desde otra IP desviaría al DJ
+const usados = new Map(); // nonce -> hora
 function esDelMovil(enlace, metodo, ruta, consulta, auth) {
   const [version, id, hora, nonce, firma] = (auth || "").split(" ");
   if (version !== "v2" || id !== enlace.movil || !firma || !(Math.abs(Date.now() - Number(hora)) < DESFASE_MAXIMO_MS)) return false;
-  return mismaFirma(firmar(enlace.clave, metodo, ruta, consulta, hora, nonce, ""), firma);
+  if (!mismaFirma(firmar(enlace.clave, metodo, ruta, consulta, hora, nonce, ""), firma)) return false;
+  for (const [n, h] of usados) if (Date.now() - h > DESFASE_MAXIMO_MS) usados.delete(n); // caducados: ya los rechaza la hora
+  if (usados.has(nonce)) return false;
+  usados.set(nonce, Number(hora));
+  return true;
 }
 
 function mismaFirma(buena, dada) {
@@ -272,34 +277,22 @@ function servirVoz(req, res, id) {
   return fs.createReadStream(fichero, { start: desde, end: hasta }).pipe(res);
 }
 
-// tono: 1 = voz original, menos = más grave. metal: eco de milisegundos, el timbre de máquina. doble: segunda voz más grave.
-// zumbido: vibración robótica. sala: eco de habitación.
-const ESTILOS = {
-  limpia: { tono: 0.92, ritmo: 1, metal: 0, doble: 0, zumbido: 0, sala: 0 },
-  jarvis: { tono: 0.92, ritmo: 1, metal: 0.35, doble: 0, zumbido: 0, sala: 0.12 },
-  ultron: { tono: 0.78, ritmo: 0.92, metal: 0.55, doble: 0.45, zumbido: 0.25, sala: 0.25 },
-};
-const ESTILO = "limpia";
+const TONO = 0.92; // 1 = voz original, menos = más grave
 const HABLANTE = 7; // de los 10 de Supertonic: 0-4 mujeres, 5-9 hombres (el 6 es el más grave)
 
-function darEstilo(voz, hz, { tono, metal, doble, zumbido, sala }) {
-  const leer = (p) => { const i = Math.floor(p); return (voz[i] || 0) * (1 - p + i) + (voz[i + 1] || 0) * (p - i); };
-  const sale = new Float32Array(Math.floor(voz.length / tono) + Math.round(hz * 0.4)); // 0,4 s más para que el eco se apague
-  const [corto, largo] = [Math.round(hz * 0.0025), Math.round(hz * 0.083)]; // más de 5 ms ya suena como una nota aparte
-  const eco = new Float32Array(sale.length);
+function agravar(voz, hz) {
+  const sale = new Float32Array(Math.floor(voz.length / TONO) + Math.round(hz * 0.4)); // 0,4 s de silencio al final
   let pico = 0;
   for (let i = 0; i < sale.length; i++) {
-    let v = leer(i * tono) + doble * leer(i * tono * 0.985);
-    v *= 1 - zumbido + zumbido * Math.sin((2 * Math.PI * 55 * i) / hz);
-    eco[i] = v + metal * (eco[i - corto] || 0);
-    sale[i] = eco[i] + sala * (sale[i - largo] || 0);
+    const p = i * TONO, j = Math.floor(p);
+    sale[i] = (voz[j] || 0) * (1 - p + j) + (voz[j + 1] || 0) * (p - j);
     pico = Math.max(pico, Math.abs(sale[i]));
   }
   return pico ? sale.map((v) => (v / pico) * 0.9) : sale;
 }
 
 // en un proceso aparte (node dj.js --hablar): ocupa unos 200 MB y así los suelta al terminar
-function generarVoz(fichero, texto, estilo = ESTILO) {
+function generarVoz(fichero, texto) {
   const { createOfflineTts, writeWave } = require(path.join(VOZ, "node_modules/sherpa-onnx"));
   const de = (f) => path.join(VOZ, "supertonic", f);
   const tts = createOfflineTts({
@@ -313,10 +306,9 @@ function generarVoz(fichero, texto, estilo = ESTILO) {
     },
     maxNumSentences: 1,
   });
-  const { tono, ritmo } = ESTILOS[estilo];
   // hacerla grave la alarga, así que se genera más rápida en la misma medida
-  const { samples, sampleRate } = tts.generateWithConfig(texto, { sid: HABLANTE, speed: ritmo / tono, numSteps: 10, extra: { lang: "es" } });
-  writeWave(fichero, { samples: darEstilo(samples, sampleRate, ESTILOS[estilo]), sampleRate });
+  const { samples, sampleRate } = tts.generateWithConfig(texto, { sid: HABLANTE, speed: 1 / TONO, numSteps: 10, extra: { lang: "es" } });
+  writeWave(fichero, { samples: agravar(samples, sampleRate), sampleRate });
 }
 
 // sin emojis ni símbolos, que la voz leería o se atragantaría con ellos
@@ -932,6 +924,7 @@ function probar() {
   const saludo = (clave, cuando) => `v2 m ${cuando} n ${firmar(clave, "GET", "/hello", { port: "1", kind: "phone" }, cuando, "n", "")}`;
   const vale = (auth, port = "1") => esDelMovil(enlace, "GET", "/hello", { port, kind: "phone" }, auth);
   assert.equal(vale(saludo("k", hora)), true, "saludo del móvil");
+  assert.equal(vale(saludo("k", hora)), false, "el mismo saludo repetido");
   assert.equal(vale(saludo("otra", hora)), false, "clave falsa");
   assert.equal(vale(saludo("k", hora), "2"), false, "puerto cambiado");
   assert.equal(vale(saludo("k", hora - DESFASE_MAXIMO_MS - 1000)), false, "saludo viejo");
@@ -955,10 +948,8 @@ function probar() {
   const conVoz = leerEstado({ ...ahora, upNext: [{ index: 5, song: cancion(voz) }, { index: 6, song: cancion("3") }] }, new Set(["3"]));
   assert.deepEqual([conVoz.pendientes, conVoz.siguientes], [[5, 6], ["T3 - A, B"]], "la voz se quita con su tanda y no se le cuenta a Claude");
   assert.equal(paraDecir("¡Sube 🔥  el volumen!"), "¡Sube el volumen!");
-  for (const estilo of Object.values(ESTILOS)) {
-    const tono = darEstilo(Float32Array.from({ length: 22_050 }, (_, i) => Math.sin(i / 20)), 22_050, estilo);
-    assert.ok(tono.every((v) => Math.abs(v) <= 0.901) && Math.abs(tono.at(-1)) < 0.05, "ni satura ni se corta de golpe");
-  }
+  const tono = agravar(Float32Array.from({ length: 22_050 }, (_, i) => Math.sin(i / 20)), 22_050);
+  assert.ok(tono.every((v) => Math.abs(v) <= 0.901) && Math.abs(tono.at(-1)) < 0.05, "ni satura ni se corta de golpe");
 
   const carpeta = fs.mkdtempSync(path.join(require("os").tmpdir(), "mochy-"));
   const claves = path.join(carpeta, "enlace.json");
