@@ -226,7 +226,8 @@ function escuchar(enlaces) {
     }
     const ip = req.socket.remoteAddress.replace(/^::ffff:/, "");
     const url = direccion(ip, Number(consulta.port) || PUERTO);
-    if (!enlace.urls.includes(url)) {
+    // lo que entra por el Tailscale de este mismo aparato llega con nuestra propia dirección: no dice dónde está Mochy
+    if (req.socket.remoteAddress !== req.socket.localAddress && !enlace.urls.includes(url)) {
       enlace.urls = conDireccion(enlace.urls, url);
       guardarEnlaces(enlaces);
       logDe(enlace, `Está ahora en ${url}`);
