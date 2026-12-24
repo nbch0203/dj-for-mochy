@@ -11,9 +11,9 @@
 //   guarda enlace.json, que contiene las claves. Fuera de casa va por la IPv6 de Tailscale (fd7a:…): Mochy rechaza las 100.x
 // Probar la lógica:   node dj.js --test
 // Voz (opcional): si existe la carpeta voz/ (voz/supertonic = Supertonic 3 int8 de los tts-models de sherpa-onnx + npm sherpa-onnx 1.13.8), dice su frase
-//   antes de sus canciones. Mochy la reproduce como un archivo compartido por un dispositivo emparejado.
-// Módulo de control para añadir en Mochy:  node dj.js --modulos IP-DEL-HUAWEI
-// MCP para manejarlo todo desde Claude (POST /mcp):  node dj.js --mcp IP-DEL-HUAWEI  enseña cómo conectarlo
+//   antes de sus canciones. El Mochy del PC la pide como archivo de un dispositivo emparejado y el del móvil, al módulo de control.
+// Módulo de control para añadir en Mochy:  node dj.js --modulos IP-DEL-DJ
+// MCP para manejarlo todo desde Claude (POST /mcp):  node dj.js --mcp IP-DEL-DJ  enseña cómo conectarlo
 // Variables (.env): CLAUDE_CODE_OAUTH_TOKEN, DJ_MODEL (opcional)
 const { execFile } = require("child_process");
 const crypto = require("crypto");
@@ -154,7 +154,7 @@ async function mochy(enlace, ruta, datos, espera = 10_000) {
 
 // ---------- El módulo de control ----------
 
-// un módulo de letras de Mochy sin letras: enseña los interruptores en sus ajustes y Mochy manda cómo están cada vez que
+// un módulo de Mochy sin letras ni catálogo: al móvil le sirve la voz, y enseña los interruptores en sus ajustes; Mochy manda cómo están cada vez que
 // empieza una pista, también la de la voz. Cada aparato tiene su enlace (node dj.js --modulos), así que van por separado
 const INTERRUPTORES = {
   dj: ["DJ", "Añade canciones según tu ánimo"],
@@ -164,7 +164,7 @@ const INTERRUPTORES = {
 const MODULO = JSON.stringify({
   id: "dj-claude", name: "DJ Claude", version: "1.0", author: "Tu Huawei",
   description: "Controla tu DJ. Los cambios se aplican al empezar la siguiente pista.",
-  resources: ["lyrics"],
+  resources: ["lyrics", "search", "stream"], // sin search, Mochy no lo toma por algo que suena
   settings: [
     { key: "pedido", label: "Pídele algo al DJ", description: "Por ejemplo: rock de los 90, algo para estudiar. Vacío, elige según tu ánimo", type: "text", default: "" },
     ...Object.entries(INTERRUPTORES).map(([key, [label, description]]) => ({ key, label, description, type: "toggle", default: "true" })),
@@ -172,6 +172,7 @@ const MODULO = JSON.stringify({
 });
 
 const rutaModulo = (enlace) => `/modulo/${crypto.createHmac("sha256", enlace.clave).update("modulo").digest("hex").slice(0, 32)}`;
+const RUTAS_MODULO = /\/(manifest\.json|lyrics|search|stream(?=\/)|voz(?=\/))(?:\/(djvoz-[0-9a-f]{16})(?:\.wav)?)?$/;
 const encendido = (enlace, que) => enlace.ajustes?.[que] !== false;
 
 const llano = (texto) => texto.replace(/\s+/g, " ").trim().slice(0, 200);
@@ -201,13 +202,20 @@ function escuchar(enlaces) {
     const u = new URL(req.url, "http://x");
     if (u.pathname === "/mcp") return atenderMcp(req, res, enlaces);
     const consulta = Object.fromEntries(u.searchParams);
-    const delModulo = req.method === "GET" && enlaces.find((e) => mismaFirma(rutaModulo(e), u.pathname.replace(/\/(manifest\.json|lyrics)$/, "")));
+    const delModulo = req.method === "GET" && enlaces.find((e) => mismaFirma(rutaModulo(e), u.pathname.replace(RUTAS_MODULO, "")));
     if (delModulo) {
+      const [, que, id] = RUTAS_MODULO.exec(u.pathname) || [];
+      if (que === "voz") return void servirVoz(req, res, id);
+      if (!delModulo.modulo) {
+        delModulo.modulo = true;
+        guardarEnlaces(enlaces);
+      }
       if (aplicar(delModulo, consulta)) {
         guardarEnlaces(enlaces);
         logDe(delModulo, `Interruptores: ${Object.keys(INTERRUPTORES).map((q) => `${q} ${encendido(delModulo, q) ? "sí" : "no"}`).join(", ")}. Encargo: ${delModulo.pedido || "ninguno"}`);
       }
-      res.writeHead(200, { "content-type": "application/json" }).end(u.pathname.endsWith("/manifest.json") ? MODULO : "{}");
+      res.writeHead(200, { "content-type": "application/json" }).end(que === "manifest.json" ? MODULO : que === "search" ? '{"tracks":[]}' :
+        que === "stream" ? JSON.stringify({ url: `http://${req.headers.host}${rutaModulo(delModulo)}/voz/${ficheroVoz(id)}`, format: "wav" }) : "{}");
       return;
     }
     if (u.pathname.startsWith("/file/") && ["GET", "HEAD"].includes(req.method) && enlaces.some((e) => esEnlaceFirmado(e, u.pathname, consulta))) {
@@ -217,7 +225,7 @@ function escuchar(enlaces) {
     const enlace = ["/hello", "/files"].includes(u.pathname) && req.method === "GET" &&
       enlaces.find((e) => esDelMovil(e, "GET", u.pathname, consulta, req.headers["x-mochy-auth"]));
     if (enlace && u.pathname === "/files") {
-      res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(listaDeVoces(enlace)));
+      res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(enlace.tipo === "desktop" ? listaDeVoces(enlace) : []));
       return;
     }
     if (!enlace) {
@@ -245,26 +253,32 @@ const VOZ = path.join(__dirname, "voz");
 const AUDIOS = path.join(VOZ, "audios");
 const VOCES_ANUNCIADAS = 20;
 
-const esVoz = (id) => /^(LOCAL_)?djvoz-[0-9a-f]{16}$/.test(id);
+const PISTA = "mochytrack:web.dj-claude:"; // así marca Mochy las pistas de un módulo: web. + el id de MODULO
 
-// cada frase lleva un id nuevo, porque Mochy guarda en caché el audio de cada id; el de escritorio solo pide a otro
-// dispositivo los que empiezan por LOCAL_, que en el móvil significan "archivo de este móvil"
+const nombreVoz = (id = "") => (id.startsWith(PISTA) ? Buffer.from(id.slice(PISTA.length), "base64url").toString() : id);
+const esVoz = (id) => /^(LOCAL_)?djvoz-[0-9a-f]{16}$/.test(nombreVoz(id));
+const ficheroVoz = (id) => `${nombreVoz(id)}.wav`;
+
+// cada frase lleva un id nuevo, porque Mochy guarda en caché el audio de cada id. El de escritorio pide a otro dispositivo
+// los que empiezan por LOCAL_; el móvil no sabe hacerlo (busca en YouTube los archivos de un ordenador) y la pide al módulo
 function idVoz(enlace, n) {
-  return `${enlace.tipo === "desktop" ? "LOCAL_" : ""}djvoz-${crypto.createHmac("sha256", enlace.clave).update(`voz ${n}`).digest("hex").slice(0, 16)}`;
+  const nombre = `djvoz-${crypto.createHmac("sha256", enlace.clave).update(`voz ${n}`).digest("hex").slice(0, 16)}`;
+  return enlace.tipo === "desktop" ? `LOCAL_${nombre}` : PISTA + Buffer.from(nombre).toString("base64url");
 }
 
-// el móvil solo reproduce ids que ha visto en esta lista y la renueva cada 5 min, así que se anuncian por adelantado
-const anunciadas = new Map();
+// shortcut: el enlace del módulo es el de casa; por Tailscale el móvil no llega a él y se queda sin voz
+const puedeOir = (enlace) => enlace.tipo === "desktop" || (!!enlace.modulo && !esTailscale(enlace.urls[0]));
+
+// las próximas voces, para el Mochy de escritorio
 function listaDeVoces(enlace) {
   const n = enlace.voz || 0;
-  anunciadas.set(enlace.movil, n + VOCES_ANUNCIADAS);
   return Array.from({ length: VOCES_ANUNCIADAS + 10 }, (_, i) => n - 10 + i).filter((i) => i >= 0)
     .map((i) => ({ id: idVoz(enlace, i), title: "DJ Claude", artist: "Tu DJ", duration: 10, bytes: 0, mime: "audio/wav", art: false }));
 }
 
 function servirVoz(req, res, id) {
   const fichero = path.join(AUDIOS, `${id}.wav`);
-  if (!esVoz(id) || !fs.existsSync(fichero)) return res.writeHead(404).end();
+  if (!id || !esVoz(id) || !fs.existsSync(fichero)) return res.writeHead(404).end();
   const { size } = fs.statSync(fichero);
   const [, a, b] = /^bytes=(\d+)-(\d*)$/.exec(req.headers.range || "") || [];
   const desde = Number(a || 0);
@@ -319,6 +333,7 @@ const paraDecir = (frase) => frase.replace(/[^\p{L}\p{N}\p{P}\s]/gu, "").replace
 // deLaTanda: la frase presenta esas canciones y se calla si ya no están; null si la frase la pide alguien por MCP
 async function hablar(enlaces, enlace, frase, deLaTanda, puestas) {
   const texto = paraDecir(frase);
+  if (!puedeOir(enlace)) return logDe(enlace, "Sin voz: falta el módulo del DJ en este Mochy o está fuera de casa");
   if (!encendido(enlace, "voz") || !texto || !fs.existsSync(path.join(VOZ, "supertonic/voice.bin"))) return;
   fs.mkdirSync(AUDIOS, { recursive: true });
   for (const f of fs.readdirSync(AUDIOS)) {
@@ -326,7 +341,7 @@ async function hablar(enlaces, enlace, frase, deLaTanda, puestas) {
   }
   const n = enlace.voz || 0;
   const id = idVoz(enlace, n);
-  const fichero = path.join(AUDIOS, `${id}.wav`);
+  const fichero = path.join(AUDIOS, ficheroVoz(id));
   enlace.voz = n + 1;
   guardarEnlaces(enlaces);
   await new Promise((ok, mal) => {
@@ -335,7 +350,6 @@ async function hablar(enlaces, enlace, frase, deLaTanda, puestas) {
   // al saludar, Mochy se entera de dónde estamos y pide la lista de voces si la suya es vieja
   await mochy(enlace, `/hello?port=${PUERTO}&kind=desktop`);
   await dormir(3000);
-  if (enlace.tipo !== "desktop" && !(anunciadas.get(enlace.movil) > n)) return logDe(enlace, "Esta vez sin voz: Mochy aún no ha pedido la lista");
   const ahora = await verEstado(enlace, puestas);
   if (!ahora || (deLaTanda && ![ahora.id, ...ahora.enCola].some((x) => deLaTanda.includes(x)))) return logDe(enlace, "Esta vez sin voz: la tanda cambió mientras la preparaba");
   const wav = fs.readFileSync(fichero);
@@ -366,9 +380,13 @@ async function interrumpir(enlace, voz, duraMs) {
   const fin = duraMs - 350; // los últimos 0,4 s son silencio
   // shortcut: insiste 10 s más de lo que dura; pasado eso cede, que puede ser una llamada
   const limite = Date.now() + duraMs + 10_000;
-  let [oido, pausada, saltada] = [0, false, false];
+  let [oido, pausada, saltada, muda] = [0, false, false, false];
   while (oido < fin && Object.keys(INTERRUPTORES).every((q) => encendido(enlace, q))) { // apagar el interruptor la calla en el acto
-    if (Date.now() > limite) return oido ? "la has parado tú" : "no llegó a empezar";
+    if (Date.now() > limite) {
+      if (oido) return "la has parado tú";
+      muda = true;
+      break; // se quita y vuelve la canción
+    }
     await dormir(Math.min(300, fin - oido));
     const a = await leerAhora(enlace);
     if (!a) continue;
@@ -392,7 +410,7 @@ async function interrumpir(enlace, voz, duraMs) {
     await mochy(enlace, "/remove", { index: indice });
   }
   if (pausada) await mochy(enlace, "/control", { action: "pause" });
-  return saltada ? "cortando; luego pasa a la siguiente" : "cortando la canción";
+  return muda ? "no llegó a empezar" : saltada ? "cortando; luego pasa a la siguiente" : "cortando la canción";
 }
 
 let turnoDeVoz = Promise.resolve(); // de una en una, para no saturar el Huawei
@@ -948,7 +966,14 @@ function probar() {
   const enlaceVoz = { movil: "m", clave: "k", tipo: "phone", voz: 12 };
   const [voz, vozPc] = [idVoz(enlaceVoz, 12), idVoz({ ...enlaceVoz, tipo: "desktop" }, 12)];
   assert.ok(esVoz(voz) && esVoz(vozPc) && vozPc.startsWith("LOCAL_") && !esVoz("../../.env") && !esVoz("dQw4w9WgXcQ"));
-  assert.ok(listaDeVoces(enlaceVoz).some((v) => v.id === voz) && anunciadas.get("m") > 12, "anuncia la próxima voz");
+  assert.ok(listaDeVoces(enlaceVoz).some((v) => v.id === voz), "anuncia la próxima voz");
+  assert.match(voz, /^mochytrack:web\.dj-claude:[\w-]+$/, "en el móvil, la voz es una pista del módulo");
+  assert.match(ficheroVoz(voz), /^djvoz-[0-9a-f]{16}\.wav$/);
+  assert.equal(JSON.parse(MODULO).id, "dj-claude", "el id del módulo va dentro de PISTA");
+  assert.deepEqual(RUTAS_MODULO.exec(`/modulo/abc/stream/${nombreVoz(voz)}`)?.slice(1), ["stream", nombreVoz(voz)]);
+  assert.deepEqual(RUTAS_MODULO.exec(`/modulo/abc/voz/${ficheroVoz(voz)}`)?.slice(1), ["voz", nombreVoz(voz)]);
+  assert.equal(RUTAS_MODULO.exec("/modulo/abc/voz/../../.env"), null, "solo voces");
+  assert.ok(!puedeOir({ tipo: "phone", modulo: true, urls: ["http://[fd7a::1]:1"] }) && !puedeOir({ tipo: "phone", urls: ["http://192.168.1.2:1"] }), "sin módulo o fuera de casa no corta la música para nada");
   const ruta = `/file/${voz}`;
   const firmado = (e, clave = "k") => ({ d: "m", e: String(e), s: firmar(clave, "GET", ruta, {}, e, "", "") });
   assert.equal(esEnlaceFirmado(enlaceVoz, ruta, firmado(hora + 9e6)), true, "enlace de audio");

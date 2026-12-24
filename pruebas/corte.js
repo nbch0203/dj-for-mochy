@@ -5,7 +5,7 @@ const {interrumpir}=new Function("require","__dirname","process",src+";return {i
 const s=(id,d)=>({id,title:id,artists:[{name:"X"}],duration:d});let puerto=48810;
 async function caso(nombre,{antes,durante,tipo="phone"}){const p={cola:[s("A",200),s("B",200)],i:0,pos:60000,on:true,t:Date.now(),dicho:0,traza:[]};
  const V="djvoz-0123456789abcdef";
- const mueve=()=>{const n=Date.now(),d=n-p.t;p.t=n;if(p.on){p.pos+=d;if(p.cola[p.i].id===V)p.dicho+=d;if(p.pos>=(p.cola[p.i].id===V?4000:p.cola[p.i].duration*1000)){p.i++;p.pos=0}}};
+ const mueve=()=>{const n=Date.now(),d=n-p.t;p.t=n;if(p.on&&!(p.muda&&p.cola[p.i].id===V)){p.pos+=d;if(p.cola[p.i].id===V)p.dicho+=d;if(p.pos>=(p.cola[p.i].id===V?4000:p.cola[p.i].duration*1000)){p.i++;p.pos=0}}};
  const salta=i=>{p.i=i;p.pos=0;p.on=true};
  const srv=http.createServer((q,r)=>{let b="";q.on("data",d=>b+=d).on("end",()=>{mueve();const j=b?JSON.parse(b):{};
   if(q.url==="/now"){return r.end(JSON.stringify({song:p.cola[p.i],playing:p.on,...(tipo==="phone"&&{playWhenReady:p.on}),position:p.pos,duration:200000,index:p.i,upNext:p.cola.slice(p.i+1).map((c,k)=>({index:p.i+1+k,song:c}))}))}
@@ -19,9 +19,11 @@ async function caso(nombre,{antes,durante,tipo="phone"}){const p={cola:[s("A",20
  caso("pausa",{durante:p=>{if(p.pos>1500&&!u1++)p.on=false}}),
  caso("salta",{durante:(p,j)=>{if(p.pos>1500&&!u2++)j(p.i+1)}}),
  caso("atras",{durante:(p,j)=>{if(p.pos>1500&&!u3++)j(p.i-1)}}),
+ caso("muda",{antes:p=>{p.muda=true}}),
  caso("en-pausa",{antes:p=>{p.on=false}}),
  caso("llamada",{durante:p=>{if(p.pos>1000){p.on=false;p.llamada=true}}})]);
- const [n,pc,pa,sa,at,ep,ll]=r;
+ const [n,pc,pa,sa,at,mu,ep,ll]=r;
+ assert.ok(mu.como==="no llegó a empezar"&&mu.suena==="A"&&mu.on&&mu.seg>=60&&mu.seg<62&&mu.cola==="A,B","si la voz falla, vuelve la canción y no queda atascada: "+JSON.stringify(mu));
  for(const x of [n,pc,at])assert.ok(x.suena==="A"&&x.on&&x.seg>=60&&x.seg<62&&x.cola==="A,B"&&x.dicho>=3.5,JSON.stringify(x));
  assert.ok(pa.suena==="A"&&!pa.on&&pa.seg<62&&pa.dicho>=3.5&&pa.cola==="A,B","pausa");
  assert.ok(sa.dicho>=3.5&&sa.on&&(sa.suena==="VOZ"||sa.suena==="B"),"salta");
