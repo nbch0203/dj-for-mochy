@@ -60,7 +60,7 @@ async function caso(nombre, { antes, durante, tipo = "phone" }) {
             }),
           );
         }
-        if (q.url === "/next") p.cola.splice(p.i + 1, 0, ...j.songs);
+        if (["/next", "/queue"].includes(q.url)) p.cola.splice(p.i + 1, 0, ...j.songs);
         if (q.url === "/jump") salta(j.index);
         if (q.url === "/remove" && j.index !== p.i) {
           p.cola.splice(j.index, 1);

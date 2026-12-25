@@ -40,8 +40,36 @@ const pc = {
       ],
     ],
   );
+  // la barra y el menú del móvil abren una página que existe, con todos los ajustes
+  assert.equal(man.actions[0].page, man.pages[0].id);
+  assert.equal(man.bar.tabs.find((t) => t.page).page, man.pages[0].id);
+  const usados = new Set();
+  JSON.stringify(man.pages[0].blocks, (clave, x) => {
+    if (clave === "setSetting") return; // ese es de Mochy, no del módulo
+    if (["key", "toggle", "when"].includes(clave)) usados.add(/^!?(\w+)/.exec(x)[1]);
+    return x;
+  });
+  assert.deepEqual([...usados].sort(), man.settings.map((s) => s.key).sort());
+  // Mochy borra sin avisar lo que pase de 3 niveles, y las tarjetas dentro de otra
+  (function niveles(blocks, hondo, enTarjeta) {
+    for (const b of blocks.filter((x) => x.blocks)) {
+      assert.ok(hondo < 3 && !(enTarjeta && b.type === "card"), JSON.stringify(b));
+      niveles(b.blocks, hondo + 1, enTarjeta || b.type === "card");
+    }
+  })(man.pages[0].blocks, 0, false);
   let r = await fetch(P + "/lyrics?title=X&artist=Y&dj=true&voz=false&corte=true");
-  assert.deepEqual([r.status, await r.text()], [200, "{}"]);
+  assert.equal(r.status, 200);
+  assert.match((await r.json()).plainLyrics, /recibido\nEncargo: ninguno\n.*voz no/, "lo confirma");
+  // Mochy manda lo mismo en cada pista y a veces pregunta antes por otra cosa o por la letra de la voz
+  const pide = async (raiz, ruta) =>
+    (await fetch(raiz + ruta + "&dj=true&voz=false&corte=true")).text();
+  assert.equal(await pide(P, "/lyrics?title=X"), "{}", "una sola vez");
+  await pide(P, "/search?q=x&pedido=rock");
+  assert.equal(await pide(P, "/lyrics?title=DJ Claude&pedido=rock"), "{}", "no en la voz");
+  assert.match(await pide(P, "/lyrics?title=Y&pedido=rock"), /Encargo: rock/);
+  const M = B + m.rutaModulo(mv);
+  assert.equal(await pide(M, "/lyrics?title=X&pedido=pop"), "{}", "el móvil guarda las letras");
+  await fetch(M + "/lyrics?voz=true");
   assert.ok(!m.encendido(pc, "voz") && m.encendido(mv, "voz"), "separados");
   assert.equal((await fetch(B + "/modulo/" + "0".repeat(32) + "/lyrics?dj=false")).status, 404);
   assert.equal((await fetch(B + "/modulo/x")).status, 404);

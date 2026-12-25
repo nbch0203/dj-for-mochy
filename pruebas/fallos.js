@@ -1,15 +1,13 @@
 const fs = require("fs"),
   http = require("http"),
-  path = require("path");
-const [, , fich, modo] = process.argv;
-const n = modo === "nuevo" ? 0 : 10;
+  assert = require("assert");
 const D = fs.mkdtempSync(require("os").tmpdir() + "/dj-");
 const E = D + "/enlace.json",
-  P = 48990 + n,
-  A = 48991 + n,
-  B = 48992 + n;
+  P = 48990,
+  A = 48991,
+  B = 48992;
 let src = fs
-  .readFileSync(fich, "utf8")
+  .readFileSync(process.argv[2], "utf8")
   .replace("const PUERTO = 47801;", `const PUERTO = ${P};`)
   .replace("const CADA_MS = 5_000;", "const CADA_MS = 100;");
 src = src.slice(0, src.indexOf("const [orden, ...datos]"));
@@ -83,7 +81,7 @@ const m = new Function(
   "__filename",
   "process",
   "console",
-  src + ";return {main,rutaModulo,firmar}",
+  src + ";return {main,rutaModulo}",
 )(
   (q) => (q === "fs" ? falso : require(q)),
   D,
@@ -91,60 +89,40 @@ const m = new Function(
   { ...process, env: { CLAUDE_CODE_OAUTH_TOKEN: "x" } },
   con,
 );
-const fin = (t) => {
-  console.log(modo.toUpperCase() + ":", t);
-  process.exit();
+const falla = (e) => {
+  console.log("FALLA", e.message);
+  process.exit(1);
 };
-process.on("uncaughtException", (e) =>
-  fin("SE CAE (petición) " + e.message + " | enlace.json: " + fs.statSync(E).size + " bytes"),
-);
-m.main().catch((e) => {
-  console.log(modo.toUpperCase() + ": SE CAE (bucle)", e.message);
-  if (modo === "nuevo") process.exit();
-});
+process.on("uncaughtException", falla);
+m.main().catch(falla);
 const dormir = (ms) => new Promise((r) => setTimeout(r, ms));
 (async () => {
   await dormir(1200);
-  const b1 = b,
-    a1 = a;
+  const [a1, b1] = [a, b];
   await dormir(600);
-  console.log(
-    modo.toUpperCase() + ": con un aparato malo, consultas en 0,6 s -> malo",
-    a - a1,
-    "sano",
-    b - b1,
-  );
+  assert.ok(a > a1 && b > b1, "un aparato malo no para el DJ del otro ni el suyo");
   malo = false;
   await dormir(400);
   malo = true;
   await dormir(400);
-  console.log(
-    modo.toUpperCase() + ": veces que se anota el error (2 episodios):",
-    logs.filter((l) => l.includes("[MALO] ERROR")).length,
-  );
+  const errores = logs.filter((l) => l.includes("[MALO] ERROR")).length;
+  assert.equal(errores, 2, "el error se anota una vez por episodio");
+  const pedir = (x) =>
+    fetch(`http://127.0.0.1:${P}${m.rutaModulo({ clave: "kb" })}/lyrics?${x}`).then(
+      (r) => r.status,
+    );
   const antes = fs.readFileSync(E, "utf8");
   lleno = true;
-  const r = await fetch(`http://127.0.0.1:${P}${m.rutaModulo({ clave: "kb" })}/lyrics?dj=false`)
-    .then((r) => r.status)
-    .catch((e) => "sin respuesta");
-  const b2 = b;
-  const igual = fs.readFileSync(E, "utf8") === antes;
-  console.log(
-    modo.toUpperCase() + ": disco lleno -> módulo responde",
-    r,
-    "| claves intactas:",
-    igual,
-    "| aviso:",
+  assert.equal(await pedir("dj=false"), 200, "con el disco lleno el módulo responde");
+  assert.equal(fs.readFileSync(E, "utf8"), antes, "y las claves siguen intactas");
+  assert.ok(
     logs.some((l) => /No puedo guardar/.test(l)),
+    "y avisa",
   );
   lleno = false;
-  await fetch(`http://127.0.0.1:${P}${m.rutaModulo({ clave: "kb" })}/lyrics?dj=true&voz=false`);
-  console.log(
-    modo.toUpperCase() + ": con sitio otra vez, guarda:",
-    JSON.parse(fs.readFileSync(E))[1].ajustes?.voz === false,
-    "| restos:",
-    fs.readdirSync(D).join(),
-  );
-  // petición que revienta dentro del servidor
-  fin("termina en pie");
-})();
+  await pedir("dj=true&voz=false");
+  assert.equal(JSON.parse(fs.readFileSync(E))[1].ajustes?.voz, false, "con sitio, guarda");
+  assert.deepEqual(fs.readdirSync(D), ["enlace.json"], "sin dejar restos");
+  console.log("FALLOS BIEN");
+  process.exit();
+})().catch(falla);
