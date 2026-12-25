@@ -1,4 +1,6 @@
 .env
 enlace*.json*
 voz/
-__pycache__/
+dj.log
+graphify-out/
+DJ-boton.exe

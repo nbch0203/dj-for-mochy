@@ -1,0 +1,34 @@
+# Todo el entorno del DJ: Node, Claude Code, la voz con su modelo, el módulo de Mochy y el MCP.
+# Para Linux, y no en un equipo con Mochy abierto: usan el mismo puerto (47801).
+services:
+  dj:
+    build:
+      context: .
+      dockerfile_inline: |
+        FROM node:22-slim
+        RUN apt-get update \
+          && apt-get install -y --no-install-recommends bzip2 ca-certificates curl \
+          && rm -rf /var/lib/apt/lists/*
+        RUN npm install -g @anthropic-ai/claude-code
+        RUN mkdir -p /app/voz/supertonic /app/voz/audios \
+          && npm install --prefix /app/voz sherpa-onnx@1.13.8 \
+          && curl -fsSL https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/sherpa-onnx-supertonic-3-tts-int8-2026-05-11.tar.bz2 \
+          | tar -xj --strip-components=1 -C /app/voz/supertonic \
+          && test -s /app/voz/supertonic/voice.bin \
+          && chown -R node:node /app
+        USER node
+        WORKDIR /app
+        CMD ["node", "dj.js"]
+    # Mochy se reconoce por su IP: con la red propia de Docker no se vería la de verdad
+    network_mode: host
+    env_file: .env
+    environment:
+      DISABLE_AUTOUPDATER: "1"
+      TZ: ${TZ:?pon tu zona horaria en .env, por ejemplo TZ=Europe/Madrid} # sin ella el DJ cree que es otra hora
+    volumes:
+      - .:/app # dj.js y enlace.json, que el DJ reescribe
+      - voz:/app/voz # sale de la imagen la primera vez
+    init: true
+    restart: unless-stopped
+volumes:
+  voz:
